@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import uuid
 import streamlit as st
@@ -18,11 +19,31 @@ for secret_key in ("GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
         except Exception:
             pass
 
-NOTES_FILE = "my_notes.txt"
 DB_FILE = "chat_memory.db"
+st.set_page_config(page_title="Universal AI Agent", layout="wide")
+
+# --- 2. LOGIN GATE (Gives every visitor their own private workspace) ---
+def get_current_user_email() -> str:
+    # Works automatically when [auth] is configured in Streamlit Secrets
+    try:
+        if hasattr(st, "user") and st.user.is_logged_in:
+            return st.user.email
+        elif hasattr(st, "user") and not st.user.is_logged_in:
+            st.title("Universal AI Agent")
+            st.write("Sign in with your Google account to access your private AI workspace.")
+            if st.button("Sign in with Google", type="primary"):
+                st.login()
+            st.stop()
+    except Exception:
+        # Fallback for local testing before Google OAuth is configured
+        return "local-dev@MacBookPro"
+    return "local-dev@MacBookPro"
+
+user_email = get_current_user_email()
+safe_user_slug = re.sub(r"[^a-zA-Z0-9]", "_", user_email)
+USER_NOTES_FILE = f"notes_{safe_user_slug}.txt"
 
 def extract_text(content) -> str:
-    """Cleanly extract readable text whether content is a string or a list of content blocks."""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -35,31 +56,38 @@ def extract_text(content) -> str:
         return "\n".join(parts).strip()
     return str(content)
 
+# Per-user tools so each user's notes stay strictly private
 @tool
 def save_note(note: str) -> str:
-    """Save a personal note or reminder to a local text file."""
-    with open(NOTES_FILE, "a", encoding="utf-8") as f:
+    """Save a personal note or reminder to the current user's private notes."""
+    with open(USER_NOTES_FILE, "a", encoding="utf-8") as f:
         f.write(f"- {note}\n")
-    return f"Saved: {note}"
+    return f"Saved to your private notes: {note}"
 
 @tool
 def read_notes() -> str:
-    """Read all saved personal notes from the local text file."""
-    if not os.path.exists(NOTES_FILE):
-        return "No notes saved yet."
-    with open(NOTES_FILE, "r", encoding="utf-8") as f:
+    """Read all saved personal notes for the current user."""
+    if not os.path.exists(USER_NOTES_FILE):
+        return "You have no saved notes yet."
+    with open(USER_NOTES_FILE, "r", encoding="utf-8") as f:
         return f.read()
 
-def get_saved_threads() -> list[str]:
+# Filter SQLite threads strictly by the logged-in user's email prefix
+def get_user_threads(email: str) -> list[str]:
+    prefix = f"{email}::"
+    default_chat = "general-chat"
     if not os.path.exists(DB_FILE):
-        return ["anjali-session-1"]
+        return [default_chat]
     conn = sqlite3.connect(DB_FILE)
     try:
-        rows = conn.execute("SELECT DISTINCT thread_id FROM checkpoints").fetchall()
-        threads = [r[0] for r in rows]
-        return threads if threads else ["anjali-session-1"]
+        rows = conn.execute(
+            "SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id LIKE ?",
+            (f"{prefix}%",),
+        ).fetchall()
+        chats = [r[0].replace(prefix, "", 1) for r in rows]
+        return chats if chats else [default_chat]
     except sqlite3.OperationalError:
-        return ["anjali-session-1"]
+        return [default_chat]
     finally:
         conn.close()
 
@@ -76,18 +104,22 @@ def get_agent(provider: str, model_name: str):
         prompt="You are a helpful AI assistant with persistent memory. Use your tools to save or read notes when asked.",
     )
 
-st.set_page_config(page_title="Universal AI Agent", layout="wide")
+# Initialize active chat name for this specific user
+if "chat_name" not in st.session_state:
+    st.session_state.chat_name = "general-chat"
 
-if "thread_id" not in st.session_state:
-    st.session_state.thread_id = "anjali-session-1"
-
-# --- CLEAN SIDEBAR (No API Key Field Shown) ---
+# --- SIDEBAR ---
 with st.sidebar:
     st.title("Universal AI Agent")
+    st.caption(f"Signed in as **{user_email}**")
+    if hasattr(st, "user") and getattr(st.user, "is_logged_in", False):
+        if st.button("Log out", use_container_width=True):
+            st.logout()
+
+    st.divider()
 
     if st.button("＋ New chat", use_container_width=True):
-        new_id = f"chat-{str(uuid.uuid4())[:6]}"
-        st.session_state.thread_id = new_id
+        st.session_state.chat_name = f"chat-{str(uuid.uuid4())[:6]}"
         st.session_state.messages = []
         st.rerun()
 
@@ -109,32 +141,34 @@ with st.sidebar:
     model_name = st.selectbox("Version", models)
 
     st.divider()
-    st.subheader("Chats")
-    saved_threads = get_saved_threads()
-    if st.session_state.thread_id not in saved_threads:
-        saved_threads.insert(0, st.session_state.thread_id)
+    st.subheader("Your Chats")
+    user_chats = get_user_threads(user_email)
+    if st.session_state.chat_name not in user_chats:
+        user_chats.insert(0, st.session_state.chat_name)
 
-    for tid in saved_threads:
-        is_active = tid == st.session_state.thread_id
-        label = f"💬 {tid}" if is_active else tid
-        if st.button(label, key=f"btn_{tid}", use_container_width=True):
-            st.session_state.thread_id = tid
+    for cname in user_chats:
+        is_active = cname == st.session_state.chat_name
+        label = f"💬 {cname}" if is_active else cname
+        if st.button(label, key=f"btn_{cname}", use_container_width=True):
+            st.session_state.chat_name = cname
             st.session_state.pop("messages", None)
             st.rerun()
 
 # --- MAIN CHAT AREA ---
-st.header(f"Chat: `{st.session_state.thread_id}`")
+st.header(f"Chat: `{st.session_state.chat_name}`")
 
 try:
     agent = get_agent(provider, model_name)
 except Exception as e:
-    st.error(f"Could not start `{provider}` ({model_name}). Make sure its API key is set in `.env` or Streamlit Secrets.\n\nDetails: {e}")
+    st.error(f"Could not start `{provider}` ({model_name}).\n\nDetails: {e}")
     st.stop()
 
-config = {"configurable": {"thread_id": st.session_state.thread_id}}
+# Namespace the SQLite thread_id with the user's email so chats never mix
+scoped_thread_id = f"{user_email}::{st.session_state.chat_name}"
+config = {"configurable": {"thread_id": scoped_thread_id}}
 
-if "messages" not in st.session_state or st.session_state.get("loaded_thread") != st.session_state.thread_id:
-    st.session_state.loaded_thread = st.session_state.thread_id
+if "messages" not in st.session_state or st.session_state.get("loaded_thread") != scoped_thread_id:
+    st.session_state.loaded_thread = scoped_thread_id
     saved_state = agent.get_state(config)
     loaded_msgs = []
     if saved_state and "messages" in saved_state.values:
