@@ -8,10 +8,32 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.prebuilt import create_react_agent
 
+# 1. Load API keys silently from local .env OR Streamlit Cloud Secrets
 load_dotenv()
+for secret_key in ("GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+    if not os.getenv(secret_key):
+        try:
+            if secret_key in st.secrets:
+                os.environ[secret_key] = st.secrets[secret_key]
+        except Exception:
+            pass
 
 NOTES_FILE = "my_notes.txt"
 DB_FILE = "chat_memory.db"
+
+def extract_text(content) -> str:
+    """Cleanly extract readable text whether content is a string or a list of content blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                parts.append(block.get("text", ""))
+            elif isinstance(block, str):
+                parts.append(block)
+        return "\n".join(parts).strip()
+    return str(content)
 
 @tool
 def save_note(note: str) -> str:
@@ -28,7 +50,6 @@ def read_notes() -> str:
     with open(NOTES_FILE, "r", encoding="utf-8") as f:
         return f.read()
 
-# Helper: List all saved conversation thread_ids from SQLite (like ChatGPT/Gemini sidebar)
 def get_saved_threads() -> list[str]:
     if not os.path.exists(DB_FILE):
         return ["anjali-session-1"]
@@ -42,21 +63,10 @@ def get_saved_threads() -> list[str]:
     finally:
         conn.close()
 
-# Provider-independent agent builder
 @st.cache_resource
-def get_agent(provider: str, model_name: str, api_key: str):
-    if api_key:
-        if provider == "google_genai":
-            os.environ["GOOGLE_API_KEY"] = api_key
-        elif provider == "openai":
-            os.environ["OPENAI_API_KEY"] = api_key
-        elif provider == "anthropic":
-            os.environ["ANTHROPIC_API_KEY"] = api_key
-
+def get_agent(provider: str, model_name: str):
     conn = sqlite3.connect(DB_FILE, check_same_thread=False)
     memory = SqliteSaver(conn)
-
-    # Unified model loader: swap any brain without changing agent/tool/memory code
     llm = init_chat_model(model=model_name, model_provider=provider, temperature=0)
 
     return create_react_agent(
@@ -68,15 +78,13 @@ def get_agent(provider: str, model_name: str, api_key: str):
 
 st.set_page_config(page_title="Universal AI Agent", layout="wide")
 
-# Initialize active chat thread
 if "thread_id" not in st.session_state:
     st.session_state.thread_id = "anjali-session-1"
 
-# --- LEFT SIDEBAR (ChatGPT / Gemini Style) ---
+# --- CLEAN SIDEBAR (No API Key Field Shown) ---
 with st.sidebar:
     st.title("Universal AI Agent")
 
-    # 1. "+ New chat" button
     if st.button("＋ New chat", use_container_width=True):
         new_id = f"chat-{str(uuid.uuid4())[:6]}"
         st.session_state.thread_id = new_id
@@ -84,32 +92,23 @@ with st.sidebar:
         st.rerun()
 
     st.divider()
-
-    # 2. Provider-Independent Model Switcher (Bring Your Own Key or Local Ollama)
-    st.subheader("AI Brain (Provider)")
+    st.subheader("Model")
     provider_label = st.selectbox(
-        "Choose Provider",
-        ["Google Gemini (Cloud)", "Local Ollama (Offline)", "OpenAI (Cloud)", "Anthropic Claude (Cloud)"],
+        "Provider",
+        ["Google Gemini", "Local Ollama", "OpenAI", "Anthropic Claude"],
     )
 
     provider_map = {
-        "Google Gemini (Cloud)": ("google_genai", ["gemini-3.5-flash-lite", "gemini-3.8-flash"], "GOOGLE_API_KEY"),
-        "Local Ollama (Offline)": ("ollama", ["llama3.2", "qwen3:8b", "gemma4"], ""),
-        "OpenAI (Cloud)": ("openai", ["gpt-4o-mini", "gpt-4o"], "OPENAI_API_KEY"),
-        "Anthropic Claude (Cloud)": ("anthropic", ["claude-sonnet-4-5", "claude-haiku-4-5"], "ANTHROPIC_API_KEY"),
+        "Google Gemini": ("google_genai", ["gemini-3.5-flash-lite", "gemini-3.8-flash"]),
+        "Local Ollama": ("ollama", ["llama3.2", "qwen3:8b", "gemma4"]),
+        "OpenAI": ("openai", ["gpt-4o-mini", "gpt-4o"]),
+        "Anthropic Claude": ("anthropic", ["claude-sonnet-4-5", "claude-haiku-4-5"]),
     }
 
-    provider, models, env_var = provider_map[provider_label]
-    model_name = st.selectbox("Model", models)
-
-    api_key = ""
-    if env_var:
-        default_key = os.getenv(env_var, "")
-        api_key = st.text_input(f"{env_var}", value=default_key, type="password")
+    provider, models = provider_map[provider_label]
+    model_name = st.selectbox("Version", models)
 
     st.divider()
-
-    # 3. Saved Chat History List (like Gemini/ChatGPT left sidebar)
     st.subheader("Chats")
     saved_threads = get_saved_threads()
     if st.session_state.thread_id not in saved_threads:
@@ -127,24 +126,24 @@ with st.sidebar:
 st.header(f"Chat: `{st.session_state.thread_id}`")
 
 try:
-    agent = get_agent(provider, model_name, api_key)
+    agent = get_agent(provider, model_name)
 except Exception as e:
-    st.error(f"Could not initialize `{provider}` ({model_name}). Check that the provider package is installed and your API key or Ollama service is running.\n\nDetails: {e}")
+    st.error(f"Could not start `{provider}` ({model_name}). Make sure its API key is set in `.env` or Streamlit Secrets.\n\nDetails: {e}")
     st.stop()
 
 config = {"configurable": {"thread_id": st.session_state.thread_id}}
 
-# Load messages from SQLite whenever switching threads or refreshing browser
 if "messages" not in st.session_state or st.session_state.get("loaded_thread") != st.session_state.thread_id:
     st.session_state.loaded_thread = st.session_state.thread_id
     saved_state = agent.get_state(config)
     loaded_msgs = []
     if saved_state and "messages" in saved_state.values:
         for m in saved_state.values["messages"]:
-            if m.type == "human":
-                loaded_msgs.append({"role": "user", "content": m.content})
-            elif m.type == "ai" and m.content:
-                loaded_msgs.append({"role": "assistant", "content": m.content})
+            clean_text = extract_text(m.content)
+            if m.type == "human" and clean_text:
+                loaded_msgs.append({"role": "user", "content": clean_text})
+            elif m.type == "ai" and clean_text:
+                loaded_msgs.append({"role": "assistant", "content": clean_text})
     st.session_state.messages = loaded_msgs
 
 for msg in st.session_state.messages:
@@ -159,7 +158,7 @@ if prompt := st.chat_input("Message your AI agent..."):
     with st.chat_message("assistant"):
         with st.spinner(f"Thinking with {model_name}..."):
             result = agent.invoke({"messages": [("user", prompt)]}, config=config)
-            reply = result["messages"][-1].content
+            reply = extract_text(result["messages"][-1].content)
             st.markdown(reply)
 
     st.session_state.messages.append({"role": "assistant", "content": reply})
