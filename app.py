@@ -1,3 +1,4 @@
+import base64
 import os
 import re
 import sqlite3
@@ -5,6 +6,7 @@ import uuid
 import streamlit as st
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
+from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.prebuilt import create_react_agent
@@ -22,7 +24,7 @@ for secret_key in ("GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
 DB_FILE = "chat_memory.db"
 st.set_page_config(page_title="Universal AI Agent", layout="wide")
 
-# --- HIDE STREAMLIT HOST TOOLBAR (Share, GitHub, Star, Edit, Menu) ---
+# --- HIDE STREAMLIT HOST TOOLBAR ---
 st.markdown(
     """
     <style>
@@ -42,9 +44,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# --- 2. LOGIN GATE (Gives every visitor their own private workspace) ---
+# --- 2. LOGIN GATE ---
 def get_current_user_email() -> str:
-    # Works automatically when [auth] is configured in Streamlit Secrets
     try:
         if hasattr(st, "user") and st.user.is_logged_in:
             return st.user.email
@@ -55,7 +56,6 @@ def get_current_user_email() -> str:
                 st.login()
             st.stop()
     except Exception:
-        # Fallback for local testing before Google OAuth is configured
         return "local-dev@MacBookPro"
     return "local-dev@MacBookPro"
 
@@ -76,7 +76,18 @@ def extract_text(content) -> str:
         return "\n".join(parts).strip()
     return str(content)
 
-# Per-user tools so each user's notes stay strictly private
+def extract_images(content) -> list[str]:
+    """Pull data-URL images out of saved multimodal HumanMessages so they render on reload."""
+    if not isinstance(content, list):
+        return []
+    images = []
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "image_url":
+            url = block.get("image_url", {}).get("url", "")
+            if url:
+                images.append(url)
+    return images
+
 @tool
 def save_note(note: str) -> str:
     """Save a personal note or reminder to the current user's private notes."""
@@ -92,7 +103,6 @@ def read_notes() -> str:
     with open(USER_NOTES_FILE, "r", encoding="utf-8") as f:
         return f.read()
 
-# Filter SQLite threads strictly by the logged-in user's email prefix
 def get_user_threads(email: str) -> list[str]:
     prefix = f"{email}::"
     default_chat = "general-chat"
@@ -121,10 +131,9 @@ def get_agent(provider: str, model_name: str):
         llm,
         tools=[save_note, read_notes],
         checkpointer=memory,
-        prompt="You are a helpful AI assistant with persistent memory. Use your tools to save or read notes when asked.",
+        prompt="You are a helpful multimodal AI assistant with persistent memory. Analyze images, files, and text accurately, and use your tools to save or read notes when asked.",
     )
 
-# Initialize active chat name for this specific user
 if "chat_name" not in st.session_state:
     st.session_state.chat_name = "general-chat"
 
@@ -152,7 +161,7 @@ with st.sidebar:
 
     provider_map = {
         "Google Gemini": ("google_genai", ["gemini-3.5-flash-lite", "gemini-3.8-flash"]),
-        "Local Ollama": ("ollama", ["llama3.2", "qwen3:8b", "gemma4"]),
+        "Local Ollama": ("ollama", ["llama3.2-vision", "gemma4", "llama3.2"]),
         "OpenAI": ("openai", ["gpt-4o-mini", "gpt-4o"]),
         "Anthropic Claude": ("anthropic", ["claude-sonnet-4-5", "claude-haiku-4-5"]),
     }
@@ -183,7 +192,6 @@ except Exception as e:
     st.error(f"Could not start `{provider}` ({model_name}).\n\nDetails: {e}")
     st.stop()
 
-# Namespace the SQLite thread_id with the user's email so chats never mix
 scoped_thread_id = f"{user_email}::{st.session_state.chat_name}"
 config = {"configurable": {"thread_id": scoped_thread_id}}
 
@@ -194,26 +202,74 @@ if "messages" not in st.session_state or st.session_state.get("loaded_thread") !
     if saved_state and "messages" in saved_state.values:
         for m in saved_state.values["messages"]:
             clean_text = extract_text(m.content)
-            if m.type == "human" and clean_text:
-                loaded_msgs.append({"role": "user", "content": clean_text})
+            imgs = extract_images(m.content) if m.type == "human" else []
+            if m.type == "human" and (clean_text or imgs):
+                loaded_msgs.append({"role": "user", "content": clean_text, "images": imgs})
             elif m.type == "ai" and clean_text:
-                loaded_msgs.append({"role": "assistant", "content": clean_text})
+                loaded_msgs.append({"role": "assistant", "content": clean_text, "images": []})
     st.session_state.messages = loaded_msgs
 
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
-        st.markdown(msg["content"])
+        for img_url in msg.get("images", []):
+            st.image(img_url, width=320)
+        if msg["content"]:
+            st.markdown(msg["content"])
 
-if prompt := st.chat_input("Message your AI agent..."):
-    st.session_state.messages.append({"role": "user", "content": prompt})
+# --- MULTIMODAL CHAT INPUT (+ Paperclip Button for Images & Files) ---
+submission = st.chat_input(
+    "Message your AI agent or attach images/files...",
+    accept_file="multiple",
+    file_type=["png", "jpg", "jpeg", "webp", "txt", "md", "csv", "json", "py", "log"],
+)
+
+if submission:
+    user_text = submission.text.strip()
+    uploaded_files = submission.files or []
+
+    content_blocks = []
+    preview_images = []
+    display_labels = []
+
+    for f in uploaded_files:
+        raw_bytes = f.getvalue()
+        mime = f.type or ""
+
+        if mime.startswith("image/"):
+            b64_data = base64.b64encode(raw_bytes).decode("utf-8")
+            data_url = f"data:{mime};base64,{b64_data}"
+            content_blocks.append({"type": "image_url", "image_url": {"url": data_url}})
+            preview_images.append(data_url)
+        else:
+            # Decode text/code/CSV/log files and pass contents directly in context
+            text_body = raw_bytes.decode("utf-8", errors="replace")[:15000]
+            content_blocks.append(
+                {"type": "text", "text": f"\n[Attached File: {f.name}]\n```\n{text_body}\n```"}
+            )
+            display_labels.append(f"📎 `{f.name}`")
+
+    prompt_text = user_text if user_text else "Please analyze the attached file(s)."
+    content_blocks.insert(0, {"type": "text", "text": prompt_text})
+
+    ui_text = "\n\n".join(display_labels + ([user_text] if user_text else []))
+    st.session_state.messages.append(
+        {"role": "user", "content": ui_text, "images": preview_images}
+    )
+
     with st.chat_message("user"):
-        st.markdown(prompt)
+        for img_url in preview_images:
+            st.image(img_url, width=320)
+        if ui_text:
+            st.markdown(ui_text)
 
     with st.chat_message("assistant"):
-        with st.spinner(f"Thinking with {model_name}..."):
-            result = agent.invoke({"messages": [("user", prompt)]}, config=config)
+        with st.spinner(f"Analyzing with {model_name}..."):
+            result = agent.invoke(
+                {"messages": [HumanMessage(content=content_blocks)]},
+                config=config,
+            )
             reply = extract_text(result["messages"][-1].content)
             st.markdown(reply)
 
-    st.session_state.messages.append({"role": "assistant", "content": reply})
+    st.session_state.messages.append({"role": "assistant", "content": reply, "images": []})
     st.rerun()
