@@ -7,3 +7,4 @@ langgraph
 langgraph-checkpoint-sqlite
 python-dotenv
 Authlib>=1.3.2
+pypdf

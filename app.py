@@ -1,4 +1,5 @@
 import base64
+import io
 import os
 import re
 import sqlite3
@@ -10,6 +11,7 @@ from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.prebuilt import create_react_agent
+from pypdf import PdfReader
 
 # 1. Load API keys silently from local .env OR Streamlit Cloud Secrets
 load_dotenv()
@@ -88,6 +90,16 @@ def extract_images(content) -> list[str]:
                 images.append(url)
     return images
 
+def extract_pdf_text(raw_bytes: bytes) -> str:
+    """Extract readable text from all pages of an uploaded PDF."""
+    reader = PdfReader(io.BytesIO(raw_bytes))
+    pages = []
+    for idx, page in enumerate(reader.pages, start=1):
+        page_text = page.extract_text() or ""
+        if page_text.strip():
+            pages.append(f"--- Page {idx} ---\n{page_text}")
+    return "\n\n".join(pages)[:25000]
+
 @tool
 def save_note(note: str) -> str:
     """Save a personal note or reminder to the current user's private notes."""
@@ -131,7 +143,7 @@ def get_agent(provider: str, model_name: str):
         llm,
         tools=[save_note, read_notes],
         checkpointer=memory,
-        prompt="You are a helpful multimodal AI assistant with persistent memory. Analyze images, files, and text accurately, and use your tools to save or read notes when asked.",
+        prompt="You are a helpful multimodal AI assistant with persistent memory. Analyze images, PDFs, files, and text accurately, and use your tools to save or read notes when asked.",
     )
 
 if "chat_name" not in st.session_state:
@@ -216,11 +228,11 @@ for msg in st.session_state.messages:
         if msg["content"]:
             st.markdown(msg["content"])
 
-# --- MULTIMODAL CHAT INPUT (+ Paperclip Button for Images & Files) ---
+# --- MULTIMODAL CHAT INPUT (+ Paperclip Button for Images, PDFs & Files) ---
 submission = st.chat_input(
-    "Message your AI agent or attach images/files...",
+    "Message your AI agent or attach images, PDFs, or files...",
     accept_file="multiple",
-    file_type=["png", "jpg", "jpeg", "webp", "txt", "md", "csv", "json", "py", "log"],
+    file_type=["png", "jpg", "jpeg", "webp", "pdf", "txt", "md", "csv", "json", "py", "log"],
 )
 
 if submission:
@@ -240,8 +252,15 @@ if submission:
             data_url = f"data:{mime};base64,{b64_data}"
             content_blocks.append({"type": "image_url", "image_url": {"url": data_url}})
             preview_images.append(data_url)
+        elif mime == "application/pdf" or f.name.lower().endswith(".pdf"):
+            pdf_text = extract_pdf_text(raw_bytes)
+            if not pdf_text.strip():
+                pdf_text = "[No extractable text found in PDF—it may be a scanned image PDF.]"
+            content_blocks.append(
+                {"type": "text", "text": f"\n[Attached PDF: {f.name}]\n{pdf_text}"}
+            )
+            display_labels.append(f"📄 `{f.name}`")
         else:
-            # Decode text/code/CSV/log files and pass contents directly in context
             text_body = raw_bytes.decode("utf-8", errors="replace")[:15000]
             content_blocks.append(
                 {"type": "text", "text": f"\n[Attached File: {f.name}]\n```\n{text_body}\n```"}
