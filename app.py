@@ -22,6 +22,26 @@ for secret_key in ("GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
 DB_FILE = "chat_memory.db"
 st.set_page_config(page_title="Universal AI Agent", layout="wide")
 
+# --- HIDE STREAMLIT HOST TOOLBAR (Share, GitHub, Star, Edit, Menu) ---
+st.markdown(
+    """
+    <style>
+    [data-testid="stToolbarActions"],
+    [data-testid="stAppDeployButton"],
+    #MainMenu,
+    footer,
+    .viewerBadge_container__r5tak,
+    .styles_viewerBadge__CvC9N {
+        display: none !important;
+    }
+    header[data-testid="stHeader"] {
+        background: transparent !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 # --- 2. LOGIN GATE (Gives every visitor their own private workspace) ---
 def get_current_user_email() -> str:
     # Works automatically when [auth] is configured in Streamlit Secrets
