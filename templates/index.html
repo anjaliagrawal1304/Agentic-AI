@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Universal AI Agent</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <h2>Universal AI</h2>
+        <button id="new-chat-btn" class="btn-primary">＋ New chat</button>
+      </div>
+
+      <div class="workspace-box">
+        <label>Workspace User</label>
+        <div class="user-row">
+          <input type="email" id="user-email-input" value="{{ user_email }}" />
+          <button id="switch-user-btn" title="Switch Workspace">Set</button>
+        </div>
+      </div>
+
+      <div class="model-box">
+        <label for="provider-select">Provider</label>
+        <select id="provider-select">
+          <option value="google_genai">Google Gemini</option>
+          <option value="ollama">Local Ollama</option>
+          <option value="openai">OpenAI</option>
+          <option value="anthropic">Anthropic Claude</option>
+        </select>
+
+        <label for="model-select">Model</label>
+        <select id="model-select"></select>
+      </div>
+
+      <div class="chats-section">
+        <label>Your Chats</label>
+        <ul id="chat-list"></ul>
+      </div>
+    </aside>
+
+    <!-- Main Chat Area -->
+    <main class="chat-main">
+      <header class="topbar">
+        <button id="toggle-sidebar-btn" class="icon-btn">☰</button>
+        <span id="active-chat-title">general-chat</span>
+      </header>
+
+      <section id="messages-container" class="messages"></section>
+
+      <footer class="composer-wrap">
+        <div id="attachment-preview" class="attachment-preview"></div>
+        <form id="chat-form" class="composer">
+          <label for="file-input" class="attach-btn" title="Attach images, PDFs, or files">📎</label>
+          <input
+            type="file"
+            id="file-input"
+            multiple
+            accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.md,.csv,.json,.py,.log"
+            hidden
+          />
+          <textarea
+            id="prompt-input"
+            rows="1"
+            placeholder="Message your AI agent or attach images, PDFs, or files..."
+          ></textarea>
+          <button type="submit" id="send-btn" class="send-btn">↑</button>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
